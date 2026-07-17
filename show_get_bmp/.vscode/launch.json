@@ -1,0 +1,24 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "C/C++ Runner: Debug Session",
+      "type": "cppdbg",
+      "request": "launch",
+      "args": [],
+      "stopAtEntry": false,
+      "externalConsole": true,
+      "cwd": "f:/BaiduNetdiskDownload/RK1808/RK1808人面识别--陈柱锦/详细资料/摄像头开发/v4l2/show_get_bmp",
+      "program": "f:/BaiduNetdiskDownload/RK1808/RK1808人面识别--陈柱锦/详细资料/摄像头开发/v4l2/show_get_bmp/build/Debug/outDebug",
+      "MIMode": "gdb",
+      "miDebuggerPath": "gdb",
+      "setupCommands": [
+        {
+          "description": "Enable pretty-printing for gdb",
+          "text": "-enable-pretty-printing",
+          "ignoreFailures": true
+        }
+      ]
+    }
+  ]
+}

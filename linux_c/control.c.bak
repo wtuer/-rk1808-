@@ -1,0 +1,265 @@
+/*
+ * control.c — 触摸屏控制 LED 和蜂鸣器
+ *
+ * 屏幕分辨率: 1024 x 600
+ * 按钮布局 (2x2):
+ *   ┌──────────────┬──────────────┐
+ *   │    开灯       │    关灯      │
+ *   ├──────────────┼──────────────┤
+ *   │  开蜂鸣器     │  关蜂鸣器    │
+ *   └──────────────┴──────────────┘
+ *
+ * 编译: arm-linux-gnueabihf-gcc control.c -o control
+ * 运行: sudo ./control
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <string.h>
+#include "DRMwrap.h"
+
+
+
+/* ========== 设备路径（根据实际设备树调整） ========== */
+#define TOUCH_DEV       "/dev/input/event0"   /* 触摸屏输入设备 */
+#define BUZZER_DEV      "/dev/input/event1"   /* 蜂鸣器输出设备(beeper) */
+#define LED_BRIGHTNESS  "/sys/devices/platform/leds/leds/led1/brightness"
+
+/* ========== 屏幕参数 ========== */
+#define SCREEN_W  1024
+#define SCREEN_H  600
+
+/* ========== 按钮编号 ========== */
+#define BTN_LED_ON     1
+#define BTN_LED_OFF    2
+#define BTN_BUZ_ON     3
+#define BTN_BUZ_OFF    4
+
+/*
+ * 按钮区域坐标（像素）
+ * 容器大致范围: x[62~962], y[40~520]
+ * 按钮间距: 20px
+ */
+typedef struct {
+    int x1, y1, x2, y2;
+    const char *name;
+    int id;
+} Button;
+
+static Button buttons[] = {
+    {  62,  40, 492, 260, "开灯",     BTN_LED_ON  },
+    { 512,  40, 962, 260, "关灯",     BTN_LED_OFF },
+    {  62, 280, 492, 520, "开蜂鸣器", BTN_BUZ_ON  },
+    { 512, 280, 962, 520, "关蜂鸣器", BTN_BUZ_OFF },
+};
+#define BTN_COUNT  (sizeof(buttons) / sizeof(buttons[0]))
+
+
+// 缓冲区
+char bmp_buf[1024 * 600 * 3] = {0};
+
+int get_bmp_color(char *bmp_name)
+{
+    int bmp_fb = open(bmp_name, O_RDONLY);
+    if (bmp_fb == -1)
+    {
+        perror("open bmp file error");
+        return -1;
+    }
+
+    //偏移54字节数据
+    lseek(bmp_fb,54,SEEK_SET);
+
+    // 读取像素数据
+    read(bmp_fb, bmp_buf, sizeof(bmp_buf));
+    close(bmp_fb);
+    return 0;
+}
+
+struct drmHandle DRM;
+
+/* ========== LED 控制 ========== */
+int set_led(int brightness)
+{
+    int fd = open(LED_BRIGHTNESS, O_WRONLY);
+    if (fd < 0) {
+        perror("[LED] 打开亮度文件失败");
+        return -1;
+    }
+    char buf[16];
+    int len = snprintf(buf, sizeof(buf), "%d", brightness);
+    write(fd, buf, len);
+    close(fd);
+    return 0;
+}
+
+/* ========== 蜂鸣器控制 ========== */
+int send_beep(int fd_buzzer, int enable)
+{
+    struct input_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type  = EV_SND;
+    ev.code  = SND_BELL;
+    ev.value = enable;       /* 1=响, 0=停 */
+
+    ssize_t ret = write(fd_buzzer, &ev, sizeof(ev));
+    if (ret != sizeof(ev)) {
+        printf("[蜂鸣器] 控制指令发送失败\n");
+        return -1;
+    }
+    return 0;
+}
+
+/* ========== 坐标命中检测 ========== */
+int hit_button(int x, int y)
+{
+    for (int i = 0; i < BTN_COUNT; i++) {
+        if (x >= buttons[i].x1 && x <= buttons[i].x2 &&
+            y >= buttons[i].y1 && y <= buttons[i].y2) {
+            return buttons[i].id;
+        }
+    }
+    return 0;  /* 未命中任何按钮 */
+}
+
+/* ========== 主函数 ========== */
+int main(void)
+{
+        int fb = open("/dev/dri/card0", O_RDWR);
+    if (fb == -1)
+    {
+        perror("open card0 error");
+        return -1;
+    }
+    //初始化drm设备
+    DRMinit(fb);
+    //创建虚拟屏幕,和LCD显示屏绑定
+    DRMcreateFB(fb, &DRM);
+    //获取显示屏的地址
+    unsigned int *share =(unsigned int *) DRM.vaddr;
+    //读取图片数据
+    char pic[4][10]={"wyl","lh","zyq","zx"};
+    char path_buf[64]; // 缓冲区，足够存路径
+
+    sprintf(path_buf, "photo/%s.bmp", pic[1]);
+    // 传入完整路径
+    get_bmp_color(path_buf);
+
+    int i = 0;
+    // 上下翻转 + BGR 转 RGB 
+    for (int y = 0; y < 600; y++)
+    {
+        for (int x = 0; x < 1024; x++)
+        {
+            // BMP 格式：B G R
+            unsigned char b = bmp_buf[i++];
+            unsigned char g = bmp_buf[i++];
+            unsigned char r = bmp_buf[i++];
+
+            // DRM 32bit 颜色：0x00RRGGBB
+            unsigned int color = (r << 16) | (g << 8) | b;
+
+            
+            share[(599-y) * 1024 + x] = color;
+        }
+    }
+
+    // 刷屏
+    while (1)
+    {
+        DRMshowUp(fb, &DRM);
+    }
+    //释放虚拟屏幕空间
+    DRMfreeResources(fb, &DRM);
+    close(fb);
+
+
+    /* 打开触摸屏（只读） */
+    int fd_touch = open(TOUCH_DEV, O_RDONLY);
+    if (fd_touch < 0) {
+        perror("打开触摸屏设备失败");
+        return -1;
+    }
+
+    /* 打开蜂鸣器（只写） */
+    int fd_buzzer = open(BUZZER_DEV, O_WRONLY);
+    if (fd_buzzer < 0) {
+        perror("打开蜂鸣器设备失败");
+        printf("提示: 如果蜂鸣器和触摸屏在同一设备(event0), 请修改代码共用fd\n");
+        close(fd_touch);
+        return -1;
+    }
+
+    printf("====== 触摸屏控制系统 ======\n");
+    printf("屏幕分辨率: %d x %d\n", SCREEN_W, SCREEN_H);
+    printf("按钮区域:\n");
+    for (int i = 0; i < BTN_COUNT; i++) {
+        printf("  %-8s : (%d,%d) - (%d,%d)\n",
+               buttons[i].name,
+               buttons[i].x1, buttons[i].y1,
+               buttons[i].x2, buttons[i].y2);
+    }
+    printf("============================\n");
+    printf("等待触摸操作...\n\n");
+
+    struct input_event buf;
+    int x = 0, y = 0;
+
+    while (1) {
+        read(fd_touch, &buf, sizeof(buf));
+
+        /* 读取 X 坐标（原始值 → 缩放） */
+        if (buf.type == EV_ABS && buf.code == ABS_X) {
+            x = buf.value * SCREEN_W / 1024;  /* 黑色框等比缩放 */
+        }
+
+        /* 读取 Y 坐标（原始值 → 缩放） */
+        if (buf.type == EV_ABS && buf.code == ABS_Y) {
+            y = buf.value * SCREEN_H / 600;   /* 黑色框等比缩放 */
+        }
+
+        /* 松手时判定按钮 */
+        if (buf.type == EV_KEY && buf.code == BTN_TOUCH && buf.value == 0) {
+            printf("触摸坐标: (%d, %d) -> ", x, y);
+
+            int btn = hit_button(x, y);
+            switch (btn) {
+                case BTN_LED_ON:
+                    set_led(255);
+                    printf("[开灯] LED 已点亮\n");
+                    break;
+
+                case BTN_LED_OFF:
+                    set_led(0);
+                    printf("[关灯] LED 已熄灭\n");
+                    break;
+
+                case BTN_BUZ_ON:
+                    send_beep(fd_buzzer, 1);
+                    printf("[开蜂鸣器] 蜂鸣器开始响\n");
+                    break;
+
+                case BTN_BUZ_OFF:
+                    send_beep(fd_buzzer, 0);
+                    printf("[关蜂鸣器] 蜂鸣器已停止\n");
+                    break;
+
+                default:
+                    printf("未命中按钮\n");
+                    break;
+            }
+        }
+    }
+
+    /* 正常不会到这里，但好习惯 */
+    send_beep(fd_buzzer, 0);
+    close(fd_buzzer);
+    close(fd_touch);
+    return 0;
+}
